@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Glider Cars</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#9fd4f5;font-family:system-ui,sans-serif;color:#fff}
+  canvas{display:block}
+  #menu{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(20,40,30,.35)}
+  .card{background:rgba(18,32,26,.92);padding:28px 32px;border-radius:14px;width:min(360px,86vw)}
+  h1{margin:0 0 4px;font-size:28px}
+  p{margin:0 0 16px;color:#b9d9c3;font-size:14px}
+  input,button{font:inherit;padding:10px 12px;border-radius:8px;border:0;width:100%;box-sizing:border-box;margin-bottom:10px}
+  button{background:#ffd23f;color:#222;font-weight:700;cursor:pointer}
+  button.alt{background:#2e5a45;color:#fff}
+  .row{display:flex;gap:8px}.row input{margin:0}.row button{width:auto;margin:0}
+  #status{min-height:18px;font-size:13px;color:#ffb4a2}
+  #hud{position:fixed;left:14px;top:12px;display:none;font-size:15px;line-height:1.5;text-shadow:0 1px 3px #000}
+  #hud b{font-size:26px}
+  #help{position:fixed;left:14px;bottom:12px;font-size:13px;text-shadow:0 1px 3px #000;display:none}
+  #toast{position:fixed;top:14px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.6);padding:8px 16px;border-radius:8px;display:none}
+</style>
+</head>
+<body>
+<div id="menu"><div class="card">
+  <h1>Glider Cars</h1>
+  <p>Hit a hill, open your wings, glide.</p>
+  <input id="name" placeholder="Your name" maxlength="12">
+  <button id="bHost">Host a room</button>
+  <div class="row"><input id="code" placeholder="Room code" maxlength="4" style="text-transform:uppercase"><button id="bJoin" class="alt">Join</button></div>
+  <button id="bSolo" class="alt" style="margin-top:10px">Play solo</button>
+  <div id="status"></div>
+</div></div>
+<div id="hud"><div><b id="spd">0</b> km/h &nbsp; Alt <span id="alt">0</span> m</div><div>Wings: <span id="wg">closed</span></div><div id="room"></div></div>
+<div id="help">W/S gas and brake &nbsp; A/D steer &nbsp; Space wings open/close &nbsp; In the air with wings: W dive, S pull up &nbsp; R respawn</div>
+<div id="toast"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+function rng(a){return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+
+/* ---------- world (identical for every player: seeded) ---------- */
+const R=rng(7), hills=[[0,170,26,30]];
+for(let i=0;i<22;i++){const x=(R()-.5)*1000,z=(R()-.5)*1000;if(Math.hypot(x,z)>80)hills.push([x,z,16+R()*16,22+R()*18]);}
+function H(x,z){
+  let h=2.5*Math.sin(x*.018)*Math.cos(z*.015)+1.2*Math.sin(x*.05+z*.04);
+  for(const[a,b,ht,r]of hills){const d=((x-a)**2+(z-b)**2)/(r*r);if(d<16)h+=ht*Math.exp(-d);}
+  return h;
+}
+
+/* ---------- three.js scene ---------- */
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x9fd4f5);
+scene.fog=new THREE.Fog(0x9fd4f5,150,700);
+const cam=new THREE.PerspectiveCamera(65,innerWidth/innerHeight,.5,1500);
+cam.position.set(0,30,-60);cam.lookAt(0,10,100);
+const ren=new THREE.WebGLRenderer({antialias:true});
+ren.setSize(innerWidth,innerHeight);ren.setPixelRatio(Math.min(devicePixelRatio,1.5));
+document.body.appendChild(ren.domElement);
+addEventListener('resize',()=>{cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();ren.setSize(innerWidth,innerHeight)});
+scene.add(new THREE.HemisphereLight(0xffffff,0x4a7a3a,.9));
+const sun=new THREE.DirectionalLight(0xffffff,.8);sun.position.set(200,300,100);scene.add(sun);
+
+const SZ=1200,SEG=150,tg=new THREE.PlaneGeometry(SZ,SZ,SEG,SEG);
+tg.rotateX(-Math.PI/2);
+{const p=tg.attributes.position,col=new Float32Array(p.count*3);
+ for(let i=0;i<p.count;i++){
+  const x=p.getX(i),z=p.getZ(i),y=H(x,z);p.setY(i,y);
+  const sl=Math.hypot(H(x+2,z)-y,H(x,z+2)-y)/2,v=Math.min(1,y/30);
+  const c=new THREE.Color().setHSL(.27-.03*v-sl*.06,.55,.3+.12*v+Math.sin(x*.7)*Math.cos(z*.9)*.03);
+  col.set([c.r,c.g,c.b],i*3);
+ }
+ tg.setAttribute('color',new THREE.BufferAttribute(col,3));tg.computeVertexNormals();}
+scene.add(new THREE.Mesh(tg,new THREE.MeshLambertMaterial({vertexColors:true})));
+
+{const N=250,T=new THREE.InstancedMesh(new THREE.ConeGeometry(3,10,6).translate(0,5,0),new THREE.MeshLambertMaterial({color:0x1f5a2a}),N),m=new THREE.Matrix4();
+ for(let i=0;i<N;i++){let x,z;do{x=(R()-.5)*1100;z=(R()-.5)*1100}while(Math.abs(x)<15&&z>-60&&z<320);
+  m.makeTranslation(x,H(x,z),z);T.setMatrixAt(i,m);}
+ scene.add(T);}
+
+/* ---------- cars ---------- */
+function label(t){
+  const c=document.createElement('canvas');c.width=256;c.height=64;const x=c.getContext('2d');
+  x.font='bold 34px sans-serif';x.textAlign='center';x.lineWidth=6;x.strokeStyle='#000';x.fillStyle='#fff';
+  x.strokeText(t,128,44);x.fillText(t,128,44);
+  const s=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c),depthTest:false,fog:false}));
+  s.scale.set(8,2,1);s.position.y=4;return s;
+}
+function makeCar(hue,name){
+  const g=new THREE.Group(),body=new THREE.Group();g.rotation.order='YXZ';g.add(body);
+  const mat=new THREE.MeshLambertMaterial({color:new THREE.Color().setHSL(hue,.8,.5)});
+  const b=new THREE.Mesh(new THREE.BoxGeometry(1.8,.7,4),mat);b.position.y=.7;body.add(b);
+  const cab=new THREE.Mesh(new THREE.BoxGeometry(1.5,.6,1.9),new THREE.MeshLambertMaterial({color:0x223344}));
+  cab.position.set(0,1.3,-.2);body.add(cab);
+  const wm=new THREE.MeshLambertMaterial({color:0x111111});
+  for(const sx of[-1,1])for(const sz of[-1.3,1.3]){
+    const w=new THREE.Mesh(new THREE.CylinderGeometry(.45,.45,.35,12),wm);
+    w.rotation.z=Math.PI/2;w.position.set(sx*.95,.45,sz);body.add(w);}
+  const wings=[],wmat=new THREE.MeshLambertMaterial({color:0xffd23f});
+  for(const s of[-1,1]){
+    const p=new THREE.Group();p.position.set(s*.9,1,-.2);
+    const w=new THREE.Mesh(new THREE.BoxGeometry(3.4,.08,1.5),wmat);w.position.x=s*1.7;
+    p.add(w);p.scale.x=.05;body.add(p);wings.push(p);}
+  g.add(label(name));scene.add(g);
+  return{g,wings};
+}
+const me={x:0,y:0,z:0,yaw:0,speed:0,vy:0,air:false,wing:0,want:false,pitch:0,roll:0,gh:0,steer:0};
+let myCar=null,running=false,myName='Player',myHue=Math.random();
+function spawn(){
+  me.x=(Math.random()-.5)*16;me.z=-30+Math.random()*10;me.yaw=0;me.speed=0;me.vy=0;
+  me.y=H(me.x,me.z);me.gh=me.y;me.air=false;me.want=false;me.wing=0;
+}
+
+/* ---------- input ---------- */
+const K={};
+addEventListener('keydown',e=>{K[e.code]=1;
+  if(e.code==='Space'){me.want=!me.want;e.preventDefault();}
+  if(e.code==='KeyR'&&running)spawn();});
+addEventListener('keyup',e=>K[e.code]=0);
+
+/* ---------- physics ---------- */
+const G=24;
+function step(dt){
+  const thr=((K.KeyW||K.ArrowUp)?1:0)-((K.KeyS||K.ArrowDown)?1:0);
+  const steer=((K.KeyA||K.ArrowLeft)?1:0)-((K.KeyD||K.ArrowRight)?1:0);
+  me.steer=steer;
+  me.wing+=((me.want?1:0)-me.wing)*Math.min(1,dt*6);
+  const open=me.wing>.5,s=Math.sin(me.yaw),c=Math.cos(me.yaw);
+  if(!me.air){
+    me.speed+=thr*(thr>0?30:26)*dt;
+    me.speed*=1-((thr?.08:.35)+(open?.6:0))*dt;
+    const sl=(H(me.x+s*2,me.z+c*2)-H(me.x-s*2,me.z-c*2))/4;
+    me.speed-=sl*10*dt;
+    me.speed=Math.max(-12,Math.min(70,me.speed));
+  }else if(open){
+    me.vy-=14*thr*dt;me.speed+=8*thr*dt;
+    me.speed*=1-.1*dt;
+  }else me.speed*=1-.02*dt;
+  me.yaw+=steer*(me.air?1:1.7)*Math.min(1,Math.abs(me.speed)/12+.15)*dt*(me.speed<-1?-1:1);
+  me.x+=Math.sin(me.yaw)*me.speed*dt;me.z+=Math.cos(me.yaw)*me.speed*dt;
+  const lim=570;
+  if(Math.abs(me.x)>lim){me.x=Math.sign(me.x)*lim;me.speed*=.9}
+  if(Math.abs(me.z)>lim){me.z=Math.sign(me.z)*lim;me.speed*=.9}
+  const nh=H(me.x,me.z);
+  me.vy-=G*dt;
+  if(open&&me.air){me.vy+=G*.9*Math.min(1,Math.abs(me.speed)/32)*dt;if(me.vy<-12)me.vy=-12;}
+  me.y+=me.vy*dt;
+  if(me.y<=nh+(me.air?0:.12)){
+    me.vy=Math.max(-60,Math.min(60,(nh-me.gh)/dt));
+    me.y=nh;me.air=false;
+  }else me.air=true;
+  me.gh=nh;
+
+  // visual pitch/roll
+  let tp;
+  if(me.air)tp=Math.atan2(me.vy,Math.max(8,Math.abs(me.speed)))*.8;
+  else tp=Math.atan((H(me.x+Math.sin(me.yaw)*2,me.z+Math.cos(me.yaw)*2)-H(me.x-Math.sin(me.yaw)*2,me.z-Math.cos(me.yaw)*2))/4);
+  me.pitch+=(tp-me.pitch)*Math.min(1,dt*8);
+  const tr=(me.air&&open)?-steer*.6:-steer*.08*Math.min(1,Math.abs(me.speed)/40);
+  me.roll+=(tr-me.roll)*Math.min(1,dt*5);
+
+  myCar.g.position.set(me.x,me.y,me.z);
+  myCar.g.rotation.set(-me.pitch,me.yaw,me.roll);
+  myCar.wings.forEach(p=>p.scale.x=.05+.95*me.wing);
+
+  // camera
+  const tx=me.x-Math.sin(me.yaw)*15,tz=me.z-Math.cos(me.yaw)*15;
+  camT.set(tx,Math.max(me.y+6+(me.air?3:0),H(tx,tz)+3),tz);
+  cam.position.lerp(camT,Math.min(1,dt*5));
+  cam.lookAt(me.x+Math.sin(me.yaw)*10,me.y+2,me.z+Math.cos(me.yaw)*10);
+
+  $('spd').textContent=Math.round(Math.abs(me.speed)*3.6);
+  $('alt').textContent=Math.max(0,Math.round(me.y-nh));
+  $('wg').textContent=me.want?(me.air?'open, gliding':'open'):'closed';
+}
+const camT=new THREE.Vector3();
+
+/* ---------- multiplayer (WebRTC via PeerJS, no server of your own) ---------- */
+const remotes=new Map();
+let peer=null,isHost=false,hostConn=null,conns=[],players={},netT=0;
+const mine=()=>({n:myName,h:myHue,s:[me.x,me.y,me.z,me.yaw,me.pitch,me.roll,me.wing].map(v=>+v.toFixed(2))});
+function syncRemotes(p,own){
+  for(const id in p){
+    if(id===own)continue;
+    let r=remotes.get(id);
+    if(!r){r={car:makeCar(p[id].h,p[id].n),fresh:true};remotes.set(id,r);}
+    r.s=p[id].s;
+  }
+  for(const[id,r]of remotes)if(!(id in p)||id===own){scene.remove(r.car.g);remotes.delete(id);}
+  $('room').textContent=($('room').dataset.code?'Room '+$('room').dataset.code+' · ':'')+(remotes.size+1)+' players';
+}
+function tickRemotes(dt){
+  for(const r of remotes.values()){
+    const s=r.s,g=r.car.g,k=r.fresh?1:Math.min(1,dt*12);r.fresh=false;
+    g.position.x+=(s[0]-g.position.x)*k;g.position.y+=(s[1]-g.position.y)*k;g.position.z+=(s[2]-g.position.z)*k;
+    const d=Math.atan2(Math.sin(s[3]-g.rotation.y),Math.cos(s[3]-g.rotation.y));
+    g.rotation.set(-s[4],g.rotation.y+d*k,s[5]);
+    r.car.wings.forEach(p=>p.scale.x=.05+.95*s[6]);
+  }
+}
+function net(dt){
+  netT+=dt;if(netT<1/15)return;netT=0;
+  if(isHost){players.host=mine();const m={t:'p',p:players};conns.forEach(c=>c.open&&c.send(m));syncRemotes(players,'host');}
+  else if(hostConn&&hostConn.open)hostConn.send(mine());
+}
+const toast=t=>{const e=$('toast');e.textContent=t;e.style.display='block'};
+const status=t=>$('status').textContent=t;
+function start(code){
+  myName=($('name').value.trim()||'Player').slice(0,12);
+  myCar=makeCar(myHue,myName);spawn();running=true;
+  $('menu').style.display='none';$('hud').style.display='block';$('help').style.display='block';
+  if(code){$('room').dataset.code=code;$('room').textContent='Room '+code;}
+}
+function host(){
+  const code=Array.from({length:4},()=>'ABCDEFGHJKLMNPQRSTUVWXYZ'[Math.random()*24|0]).join('');
+  status('Creating room…');
+  peer=new Peer('cwg-'+code);
+  peer.on('open',()=>{isHost=true;start(code);});
+  peer.on('error',e=>{if(e.type==='unavailable-id')host();else status('Could not create room ('+e.type+')');});
+  peer.on('connection',c=>{
+    conns.push(c);
+    c.on('data',d=>{if(d&&d.s)players[c.peer]={n:d.n,h:d.h,s:d.s};});
+    c.on('close',()=>{delete players[c.peer];conns=conns.filter(x=>x!==c);});
+  });
+}
+function join(){
+  const code=$('code').value.trim().toUpperCase();
+  if(code.length!==4){status('Enter the 4-letter room code.');return;}
+  status('Connecting…');
+  peer=new Peer();
+  peer.on('open',()=>{
+    hostConn=peer.connect('cwg-'+code);
+    hostConn.on('open',()=>start(code));
+    hostConn.on('data',d=>{if(d&&d.t==='p')syncRemotes(d.p,peer.id);});
+    hostConn.on('close',()=>toast('The host left. Refresh to start a new room.'));
+  });
+  peer.on('error',e=>{if(running)toast('Connection problem ('+e.type+')');else status(e.type==='peer-unavailable'?'No room with that code.':'Could not connect ('+e.type+')');});
+}
+$('bHost').onclick=host;$('bJoin').onclick=join;$('bSolo').onclick=()=>start('');
+
+/* ---------- main loop ---------- */
+let last=performance.now();
+(function loop(t){
+  requestAnimationFrame(loop);
+  const dt=Math.min(.05,(t-last)/1000);last=t;
+  if(running){step(dt);net(dt);tickRemotes(dt);}
+  ren.render(scene,cam);
+})(last);
+</script>
+</body>
+</html>
